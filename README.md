@@ -1,5 +1,11 @@
 # The World in One Frame — 3 December 2026
 
+[![make.fun](https://make.fun/badge/news-image-20261203.svg)](https://make.fun/bounty/news-image-20261203)
+[![Rank](https://make.fun/badge/news-image-20261203/zcfdyxai2027/makefun-new1203/rank.svg)](https://make.fun/bounty/news-image-20261203)
+[![Reward](https://make.fun/badge/news-image-20261203/zcfdyxai2027/makefun-new1203/reward.svg)](https://make.fun/bounty/news-image-20261203)
+
+Entry for the make.fun bounty [Sum up 3 December's world news in one image](https://make.fun/bounty/news-image-20261203).
+
 Deterministic, offline Python 3.13 infographic generator for the make.fun bounty **"Sum up 3 December's world news in one image"** (`news-image-20261203`).
 
 ## What It Generates
