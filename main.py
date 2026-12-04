@@ -1,79 +1,160 @@
+#!/usr/bin/env python3
 """
-Sum up 3 December 2026's world news in one 1024x1024 deterministic image.
-- Strictly offline (zero network imports or calls)
-- Strictly deterministic (byte-identical PNG output across repeated runs)
-- Minimal safe imports only: math, pathlib, sys, PIL (no os/subprocess/env access)
-- Default output path: /output/entry.png (or pass output path as argv[1])
+Offline deterministic infographic generator for 3 December 2026 world news.
+
+Guarantees:
+- Strictly offline: zero network imports, HTTP calls, or external asset fetches.
+- Strictly deterministic: no randomness, no current timestamps, and an empty
+  ``PngInfo`` block so consecutive runs emit byte-identical 1024x1024 PNG files.
+- Strict output budget: validates 1024x1024 RGB dimensions and < 1 MiB file size.
 """
+
 from __future__ import annotations
 
+import argparse
 import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import Callable, Sequence
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
-WIDTH = 1024
-HEIGHT = 1024
+CANVAS_WIDTH = 1024
+CANVAS_HEIGHT = 1024
+DEFAULT_OUTPUT_PATH = Path("/output/entry.png")
+MAX_PNG_BYTES = 1024 * 1024
 
-# Editorial broadsheet palette (warm ivory newsprint + ink + restrained category accents)
-BG_PAPER = (245, 240, 230)       # #F5F0E6
-BG_CARD = (255, 253, 249)        # #FFFDF9
-BG_SUBTLE = (237, 230, 216)      # #EDE6D8
-INK_DARK = (20, 24, 31)          # #14181F
-INK_BODY = (52, 58, 68)          # #343A44
-INK_MUTED = (107, 114, 128)      # #6B7280
-BORDER = (212, 202, 186)         # #D4CABA
-BORDER_STRONG = (38, 43, 52)     # #262B34
+# Editorial broadsheet color palette
+PAPER_BG = (246, 242, 234)
+CARD_BG = (255, 254, 251)
+HEADER_NAVY = (18, 27, 44)
+TEXT_PRIMARY = (21, 26, 35)
+TEXT_SECONDARY = (55, 65, 81)
+TEXT_MUTED = (100, 110, 125)
+RULE_LIGHT = (214, 206, 192)
+SHADOW_TONE = (226, 220, 209)
+GOLD_ACCENT = (234, 179, 8)
 
-ACCENT_RED = (185, 28, 28)       # #B91C1C  Middle East & Defense
-ACCENT_BLUE = (29, 78, 216)      # #1D4ED8  Tech & Cyber
-ACCENT_AMBER = (180, 83, 9)      # #B45309  US Policy & Trade
-ACCENT_PURPLE = (109, 40, 217)   # #6D28D9  Science & AI
-ACCENT_GREEN = (4, 120, 87)      # #047857  Europe & Diplomacy
-ACCENT_TEAL = (14, 116, 144)     # #0E7490  Aviation & Infrastructure
+COLOR_CRIMSON = (180, 32, 37)
+COLOR_COBALT = (29, 78, 216)
+COLOR_OCHRE = (180, 83, 9)
+COLOR_VIOLET = (109, 40, 217)
+COLOR_EMERALD = (5, 122, 85)
+COLOR_CYAN = (14, 116, 144)
 
-
-SERIF_BOLD_PATHS = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf",
+SERIF_BOLD_CANDIDATES = (
     "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
     "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
-]
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+)
 
-SERIF_REG_PATHS = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
-    "/System/Library/Fonts/Supplemental/Georgia.ttf",
-    "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
-]
-
-SANS_BOLD_PATHS = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+SANS_BOLD_CANDIDATES = (
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
-]
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+)
 
-SANS_REG_PATHS = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+SANS_REGULAR_CANDIDATES = (
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
-]
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+)
 
 
-def load_font(candidates: Sequence[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in candidates:
-        fp = Path(p)
-        if fp.is_file():
+@dataclass(frozen=True)
+class NewsDispatch:
+    category: str
+    headline: str
+    summary: str
+    sources: str
+    accent: tuple[int, int, int]
+    key_metric: str
+
+
+LEAD_DISPATCH = NewsDispatch(
+    category="LEAD · MIDDLE EAST & DEFENSE",
+    headline="Iran Energy Hub Warning & $1.5T Defense Push",
+    summary=(
+        "A senior Iranian military official warned regional energy hubs face strikes amid "
+        "US-Iran tensions and Gulf tanker incidents, while President Trump pressed Congress "
+        "to approve a $1.5T defense budget as a federal shutdown looms."
+    ),
+    sources="Al Jazeera · Just Security",
+    accent=COLOR_CRIMSON,
+    key_metric="$1.5T",
+)
+
+GRID_DISPATCHES: tuple[NewsDispatch, ...] = (
+    NewsDispatch(
+        category="TECH & CYBERSECURITY",
+        headline="Canada Confirms Suspected AI Cyberattack",
+        summary=(
+            "Canadian officials confirmed public data was compromised in a suspected "
+            "AI-assisted intrusion, forcing multiple government portals offline during containment."
+        ),
+        sources="AP News",
+        accent=COLOR_COBALT,
+        key_metric="OFFLINE",
+    ),
+    NewsDispatch(
+        category="US POLICY & TRADE",
+        headline="Lutnick to Testify on China Chip Exports",
+        summary=(
+            "Commerce Sec. Howard Lutnick agreed to testify under oath before the Senate Banking "
+            "Committee on Dec 17; the Senate also passed the Epstein files lawsuit bill."
+        ),
+        sources="Al Jazeera · AP News",
+        accent=COLOR_OCHRE,
+        key_metric="DEC 17",
+    ),
+    NewsDispatch(
+        category="SCIENCE & AI",
+        headline="$1M Riemann Prize Debate Over Claude AI",
+        summary=(
+            "Mathematicians and AI researchers are debating whether a claimed proof of the "
+            "Riemann hypothesis built with Anthropic's Claude AI qualifies for the Clay $1M prize."
+        ),
+        sources="Global Math & Tech Press",
+        accent=COLOR_VIOLET,
+        key_metric="$1M",
+    ),
+    NewsDispatch(
+        category="EUROPE & DIPLOMACY",
+        headline="EU Omnibus V Defense & Vatican Warning",
+        summary=(
+            "The EU's Omnibus V defense-industry package enters force; Pope Leo XIV condemned "
+            "West Bank church attacks while UN monitors flagged potential crimes in Lebanon."
+        ),
+        sources="AP News · IMF",
+        accent=COLOR_EMERALD,
+        key_metric="OMNIBUS V",
+    ),
+)
+
+BOTTOM_DISPATCH = NewsDispatch(
+    category="AVIATION & INFRASTRUCTURE · NEW YORK",
+    headline="JFK Opens $4.2B Terminal 6 (Phase 1)",
+    summary=(
+        "Phase 1 of New York JFK's Terminal 6 officially launched flight operations—the "
+        "airport's first new terminal since 2008 and a centerpiece of its $19B overhaul."
+    ),
+    sources="Metro Airport News",
+    accent=COLOR_CYAN,
+    key_metric="$4.2B · PHASE 1",
+)
+
+
+def pick_font(candidates: Sequence[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Return the first available TrueType font or deterministic Pillow default."""
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_file():
             try:
-                return ImageFont.truetype(str(fp), size=size)
+                return ImageFont.truetype(str(path), size=size)
             except OSError:
                 continue
     try:
@@ -82,330 +163,327 @@ def load_font(candidates: Sequence[str], size: int) -> ImageFont.FreeTypeFont | 
         return ImageFont.load_default()
 
 
-def wrap_text(
+def wrap_lines(
     draw: ImageDraw.ImageDraw,
     text: str,
     font: ImageFont.ImageFont,
     max_width: int,
-    max_lines: int = 10,
-) -> List[str]:
+    max_lines: int,
+) -> list[str]:
+    """Deterministically wrap prose to fit within max_width."""
     words = text.split()
-    lines: List[str] = []
-    cur = ""
-    for w in words:
-        trial = f"{cur} {w}".strip()
-        if draw.textlength(trial, font=font) <= max_width:
-            cur = trial
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if draw.textlength(candidate, font=font) <= max_width:
+            current = candidate
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
+            if current:
+                lines.append(current)
+            current = word
             if len(lines) >= max_lines:
                 break
-    if cur and len(lines) < max_lines:
-        lines.append(cur)
+    if current and len(lines) < max_lines:
+        lines.append(current)
     return lines
 
 
-def draw_badge(
+def draw_pill_tag(
     draw: ImageDraw.ImageDraw,
     x: int,
     y: int,
     label: str,
-    color: Tuple[int, int, int],
+    color: tuple[int, int, int],
     font: ImageFont.ImageFont,
 ) -> int:
-    tw = int(math.ceil(draw.textlength(label, font=font)))
-    pad_x, pad_y = 9, 4
-    h = 22
-    draw.rounded_rectangle([x, y, x + tw + pad_x * 2, y + h], radius=4, fill=color)
-    draw.text((x + pad_x, y + pad_y - 1), label, font=font, fill=(255, 255, 255))
-    return x + tw + pad_x * 2
+    text_w = int(math.ceil(draw.textlength(label, font=font)))
+    pad_x = 10
+    height = 22
+    draw.rounded_rectangle([x, y, x + text_w + pad_x * 2, y + height], radius=4, fill=color)
+    draw.text((x + pad_x, y + 4), label, font=font, fill=(255, 255, 255))
+    return x + text_w + pad_x * 2
 
 
-def draw_card_frame(
+def draw_metric_chip(
     draw: ImageDraw.ImageDraw,
-    box: Tuple[int, int, int, int],
-    accent: Tuple[int, int, int],
+    right_x: int,
+    y: int,
+    label: str,
+    accent: tuple[int, int, int],
+    font: ImageFont.ImageFont,
+) -> None:
+    """Draw a subtle right-aligned key-metric chip on the card footer line."""
+    tw = int(math.ceil(draw.textlength(label, font=font)))
+    pad_x = 8
+    chip_w = tw + pad_x * 2
+    x0 = right_x - chip_w
+    draw.rounded_rectangle(
+        [x0, y - 3, right_x, y + 15],
+        radius=4,
+        fill=(244, 241, 235),
+        outline=accent,
+        width=1,
+    )
+    draw.text((x0 + pad_x, y), label, font=font, fill=accent)
+
+
+def draw_panel(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    accent: tuple[int, int, int],
 ) -> None:
     x0, y0, x1, y1 = box
-    # Subtle drop shadow
-    draw.rounded_rectangle([x0 + 3, y0 + 3, x1 + 3, y1 + 3], radius=10, fill=(224, 217, 204))
-    draw.rounded_rectangle([x0, y0, x1, y1], radius=10, fill=BG_CARD, outline=BORDER, width=2)
-    # Top accent bar
-    draw.rounded_rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + 7], radius=3, fill=accent)
-    draw.rectangle([x0 + 1, y0 + 4, x1 - 1, y0 + 7], fill=accent)
+    draw.rounded_rectangle([x0 + 3, y0 + 4, x1 + 3, y1 + 4], radius=10, fill=SHADOW_TONE)
+    draw.rounded_rectangle([x0, y0, x1, y1], radius=10, fill=CARD_BG, outline=RULE_LIGHT, width=2)
+    draw.rounded_rectangle([x0 + 2, y0 + 2, x0 + 8, y1 - 2], radius=3, fill=accent)
 
 
-def draw_radar_art(draw: ImageDraw.ImageDraw, x0: int, y0: int, w: int, h: int) -> None:
-    """Vector editorial illustration: Middle East maritime radar + $1.5T badge."""
-    draw.rounded_rectangle([x0, y0, x0 + w, y0 + h], radius=8, fill=(28, 33, 43), outline=(65, 74, 90), width=1)
-    cx, cy = x0 + 72, y0 + h // 2 + 4
-    for r in (20, 38, 56):
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(185, 28, 28), width=1)
-    draw.line([cx - 60, cy, cx + 60, cy], fill=(70, 82, 102), width=1)
-    draw.line([cx, cy - 60, cx, cy + 60], fill=(70, 82, 102), width=1)
-    # Radar sweep sector
-    draw.pieslice([cx - 56, cy - 56, cx + 56, cy + 56], start=310, end=355, fill=(120, 26, 26))
-    # Alert blips
-    for bx, by in ((cx + 22, cy - 16), (cx + 36, cy - 6), (cx - 18, cy + 14)):
-        draw.ellipse([bx - 4, by - 4, bx + 4, by + 4], fill=(248, 113, 113))
-    # Tanker silhouette
-    draw.polygon([(cx - 32, cy + 36), (cx + 22, cy + 36), (cx + 30, cy + 28), (cx - 26, cy + 28)], fill=(203, 213, 225))
-    draw.rectangle([cx - 18, cy + 21, cx - 2, cy + 28], fill=(148, 163, 184))
+def draw_lead_graphic(draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int) -> None:
+    """Maritime radar + budget callout graphic for the lead story."""
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=8, fill=HEADER_NAVY, outline=(52, 65, 88), width=1)
+    cx, cy = x + 68, y + h // 2
+    for radius in (18, 34, 50):
+        draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius], outline=COLOR_CRIMSON, width=1)
+    draw.line([cx - 54, cy, cx + 54, cy], fill=(66, 80, 104), width=1)
+    draw.line([cx, cy - 54, cx, cy + 54], fill=(66, 80, 104), width=1)
+    draw.pieslice([cx - 50, cy - 50, cx + 50, cy + 50], start=300, end=352, fill=(135, 30, 35))
+    for bx, by in ((cx + 18, cy - 18), (cx + 31, cy - 5), (cx - 16, cy + 16)):
+        draw.ellipse([bx - 4, by - 4, bx + 4, by + 4], fill=(252, 165, 165))
+    # Tanker hull silhouette
+    draw.polygon([(cx - 28, cy + 32), (cx + 24, cy + 32), (cx + 30, cy + 25), (cx - 22, cy + 25)], fill=(203, 213, 225))
+    draw.rectangle([cx - 14, cy + 18, cx + 2, cy + 25], fill=(148, 163, 184))
 
-    # Right stat column inside graphic
-    f_big = load_font(SANS_BOLD_PATHS, 26)
-    f_sm = load_font(SANS_BOLD_PATHS, 11)
-    f_xs = load_font(SANS_REG_PATHS, 11)
-    rx = x0 + 144
-    draw.text((rx, y0 + 18), "$1.5T", font=f_big, fill=(254, 202, 202))
-    draw.text((rx, y0 + 48), "DEFENSE PUSH", font=f_sm, fill=(226, 232, 240))
-    draw.line([rx, y0 + 68, x0 + w - 14, y0 + 68], fill=(71, 85, 105), width=1)
-    draw.text((rx, y0 + 76), "ENERGY HUBS", font=f_sm, fill=(248, 113, 113))
-    draw.text((rx, y0 + 93), "HORMUZ ALERT", font=f_xs, fill=(203, 213, 225))
+    f_num = pick_font(SANS_BOLD_CANDIDATES, 26)
+    f_lbl = pick_font(SANS_BOLD_CANDIDATES, 11)
+    f_sub = pick_font(SANS_REGULAR_CANDIDATES, 11)
+    tx = x + 136
+    draw.text((tx, y + 18), "$1.5T", font=f_num, fill=(254, 202, 202))
+    draw.text((tx, y + 48), "DEFENSE BUDGET", font=f_lbl, fill=(226, 232, 240))
+    draw.line([tx, y + 69, x + w - 14, y + 69], fill=(71, 85, 105), width=1)
+    draw.text((tx, y + 78), "ENERGY HUBS", font=f_lbl, fill=(248, 113, 113))
+    draw.text((tx, y + 95), "GULF TENSIONS", font=f_sub, fill=(203, 213, 225))
 
 
-def draw_cyber_icon(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Shield + breach bolt icon for Canada AI cyberattack."""
-    draw.rounded_rectangle([x, y, x + 56, y + 56], radius=10, fill=(239, 246, 255), outline=(191, 219, 254), width=1)
-    pts = [(x + 28, y + 10), (x + 44, y + 16), (x + 42, y + 34), (x + 28, y + 46), (x + 14, y + 34), (x + 12, y + 16)]
-    draw.polygon(pts, fill=ACCENT_BLUE)
-    # Crack / lightning bolt
-    draw.line([(x + 31, y + 16), (x + 24, y + 27), (x + 31, y + 27), (x + 25, y + 40)], fill=(255, 255, 255), width=3)
+def draw_cyber_badge(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    draw.rounded_rectangle([x, y, x + 54, y + 54], radius=10, fill=(239, 246, 255), outline=(191, 219, 254), width=1)
+    shield = [(x + 27, y + 9), (x + 42, y + 15), (x + 40, y + 32), (x + 27, y + 44), (x + 14, y + 32), (x + 12, y + 15)]
+    draw.polygon(shield, fill=COLOR_COBALT)
+    draw.line([(x + 30, y + 16), (x + 23, y + 26), (x + 29, y + 26), (x + 24, y + 38)], fill=(255, 255, 255), width=3)
 
 
-def draw_chip_icon(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Semiconductor chip icon for China chip export testimony."""
-    draw.rounded_rectangle([x, y, x + 56, y + 56], radius=10, fill=(255, 251, 235), outline=(253, 230, 138), width=1)
-    draw.rounded_rectangle([x + 16, y + 16, x + 40, y + 40], radius=4, fill=ACCENT_AMBER)
-    draw.rectangle([x + 22, y + 22, x + 34, y + 34], fill=(254, 243, 199))
-    for off in (21, 28, 35):
-        draw.line([x + off, y + 10, x + off, y + 16], fill=ACCENT_AMBER, width=2)
-        draw.line([x + off, y + 40, x + off, y + 46], fill=ACCENT_AMBER, width=2)
-        draw.line([x + 10, y + off, x + 16, y + off], fill=ACCENT_AMBER, width=2)
-        draw.line([x + 40, y + off, x + 46, y + off], fill=ACCENT_AMBER, width=2)
+def draw_chip_badge(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    draw.rounded_rectangle([x, y, x + 54, y + 54], radius=10, fill=(255, 251, 235), outline=(253, 230, 138), width=1)
+    draw.rounded_rectangle([x + 15, y + 15, x + 39, y + 39], radius=4, fill=COLOR_OCHRE)
+    draw.rectangle([x + 21, y + 21, x + 33, y + 33], fill=(254, 243, 199))
+    for pin in (20, 27, 34):
+        draw.line([x + pin, y + 9, x + pin, y + 15], fill=COLOR_OCHRE, width=2)
+        draw.line([x + pin, y + 39, x + pin, y + 45], fill=COLOR_OCHRE, width=2)
+        draw.line([x + 9, y + pin, x + 15, y + pin], fill=COLOR_OCHRE, width=2)
+        draw.line([x + 39, y + pin, x + 45, y + pin], fill=COLOR_OCHRE, width=2)
 
 
-def draw_riemann_icon(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Critical line Re(s)=1/2 & zeta zeros motif."""
-    draw.rounded_rectangle([x, y, x + 56, y + 56], radius=10, fill=(245, 243, 255), outline=(221, 214, 254), width=1)
-    draw.line([x + 10, y + 44, x + 48, y + 44], fill=(148, 163, 184), width=1)
-    draw.line([x + 28, y + 10, x + 28, y + 48], fill=ACCENT_PURPLE, width=2)
-    pts = []
-    for i in range(18):
-        px = x + 12 + i * 2
-        py = int(y + 28 + 10 * math.sin(i * 0.55))
-        pts.append((px, py))
-    draw.line(pts, fill=(124, 58, 237), width=2)
-    for zy in (18, 28, 38):
-        draw.ellipse([x + 25, y + zy - 3, x + 31, y + zy + 3], fill=(217, 70, 239))
+def draw_zeta_badge(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    draw.rounded_rectangle([x, y, x + 54, y + 54], radius=10, fill=(245, 243, 255), outline=(221, 214, 254), width=1)
+    draw.line([x + 10, y + 42, x + 44, y + 42], fill=(148, 163, 184), width=1)
+    draw.line([x + 27, y + 10, x + 27, y + 45], fill=COLOR_VIOLET, width=2)
+    wave = [(x + 11 + i * 2, int(y + 27 + 9 * math.sin(i * 0.58))) for i in range(17)]
+    draw.line(wave, fill=(124, 58, 237), width=2)
+    for zy in (17, 27, 37):
+        draw.ellipse([x + 24, y + zy - 3, x + 30, y + zy + 3], fill=(217, 70, 239))
 
 
-def draw_eu_icon(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """12-star ring emblem for EU Omnibus V defense & diplomacy."""
-    draw.rounded_rectangle([x, y, x + 56, y + 56], radius=10, fill=(236, 253, 245), outline=(167, 243, 208), width=1)
-    cx, cy, r = x + 28, y + 28, 16
-    draw.ellipse([cx - 21, cy - 21, cx + 21, cy + 21], fill=ACCENT_GREEN)
+def draw_diplomacy_badge(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    draw.rounded_rectangle([x, y, x + 54, y + 54], radius=10, fill=(236, 253, 245), outline=(167, 243, 208), width=1)
+    cx, cy, r = x + 27, y + 27, 15
+    draw.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], fill=COLOR_EMERALD)
     for i in range(12):
-        ang = 2 * math.pi * i / 12
-        sx = int(round(cx + r * math.cos(ang)))
-        sy = int(round(cy + r * math.sin(ang)))
+        angle = 2.0 * math.pi * i / 12.0
+        sx = int(round(cx + r * math.cos(angle)))
+        sy = int(round(cy + r * math.sin(angle)))
         draw.ellipse([sx - 2, sy - 2, sx + 2, sy + 2], fill=(253, 224, 71))
 
 
-def draw_jfk_art(draw: ImageDraw.ImageDraw, x0: int, y0: int, w: int, h: int) -> None:
-    """Vector editorial illustration: JFK Terminal 6 roofline + departing jet arc."""
-    draw.rounded_rectangle([x0, y0, x0 + w, y0 + h], radius=8, fill=(240, 249, 255), outline=(186, 230, 253), width=1)
-    # Sky arc / flight trajectory
-    pts = []
+def draw_airport_graphic(draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int) -> None:
+    """Flight trajectory + Terminal 6 canopy + $4.2B callout."""
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=8, fill=(240, 249, 255), outline=(186, 230, 253), width=1)
+    arc_points = []
     for i in range(25):
         t = i / 24.0
-        px = int(x0 + 16 + t * (w - 118))
-        py = int(y0 + h - 28 - (t ** 1.35) * (h - 52))
-        pts.append((px, py))
-    draw.line(pts, fill=ACCENT_TEAL, width=3)
-    # Airplane triangle at arc tip
-    tx, ty = pts[-1]
-    draw.polygon([(tx + 12, ty - 5), (tx - 6, ty - 2), (tx - 2, ty + 8)], fill=ACCENT_TEAL)
-    # Terminal roofline
-    base_y = y0 + h - 18
-    draw.line([x0 + 14, base_y, x0 + w - 14, base_y], fill=(100, 116, 139), width=2)
+        px = int(x + 16 + t * (w - 122))
+        py = int(y + h - 24 - (t ** 1.35) * (h - 48))
+        arc_points.append((px, py))
+    draw.line(arc_points, fill=COLOR_CYAN, width=3)
+    tip_x, tip_y = arc_points[-1]
+    draw.polygon([(tip_x + 11, tip_y - 4), (tip_x - 6, tip_y - 2), (tip_x - 2, tip_y + 8)], fill=COLOR_CYAN)
+
+    ground_y = y + h - 16
+    draw.line([x + 14, ground_y, x + w - 14, ground_y], fill=(100, 116, 139), width=2)
     draw.polygon(
-        [(x0 + 20, base_y), (x0 + 36, base_y - 26), (x0 + 135, base_y - 34), (x0 + 150, base_y)],
-        fill=(14, 116, 144),
+        [(x + 20, ground_y), (x + 34, ground_y - 24), (x + 128, ground_y - 31), (x + 142, ground_y)],
+        fill=COLOR_CYAN,
     )
-    for wx in range(x0 + 44, x0 + 130, 16):
-        draw.rectangle([wx, base_y - 20, wx + 9, base_y - 4], fill=(224, 242, 254))
-    # Stat badge
-    f_big = load_font(SANS_BOLD_PATHS, 22)
-    f_sm = load_font(SANS_BOLD_PATHS, 11)
-    draw.text((x0 + w - 82, y0 + 24), "$4.2B", font=f_big, fill=ACCENT_TEAL)
-    draw.text((x0 + w - 82, y0 + 50), "JFK T6", font=f_sm, fill=INK_DARK)
-    draw.text((x0 + w - 82, y0 + 66), "PHASE 1", font=f_sm, fill=INK_MUTED)
+    for wx in range(x + 42, x + 124, 15):
+        draw.rectangle([wx, ground_y - 18, wx + 8, ground_y - 4], fill=(224, 242, 254))
+
+    f_num = pick_font(SANS_BOLD_CANDIDATES, 22)
+    f_lbl = pick_font(SANS_BOLD_CANDIDATES, 11)
+    draw.text((x + w - 84, y + 22), "$4.2B", font=f_num, fill=COLOR_CYAN)
+    draw.text((x + w - 84, y + 49), "JFK T6", font=f_lbl, fill=TEXT_PRIMARY)
+    draw.text((x + w - 84, y + 66), "PHASE 1", font=f_lbl, fill=TEXT_MUTED)
 
 
-def render_image() -> Image.Image:
-    img = Image.new("RGB", (WIDTH, HEIGHT), BG_PAPER)
+def render_infographic() -> Image.Image:
+    """Render the complete 1024x1024 broadsheet infographic."""
+    img = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), PAPER_BG)
     draw = ImageDraw.Draw(img)
 
-    # Subtle newsprint framing rule
-    draw.rectangle([16, 16, WIDTH - 16, HEIGHT - 16], outline=BORDER_STRONG, width=2)
-    draw.rectangle([22, 22, WIDTH - 22, HEIGHT - 22], outline=BORDER, width=1)
+    # Outer frame border
+    draw.rectangle([14, 14, CANVAS_WIDTH - 14, CANVAS_HEIGHT - 14], outline=HEADER_NAVY, width=2)
+    draw.rectangle([20, 20, CANVAS_WIDTH - 20, CANVAS_HEIGHT - 20], outline=RULE_LIGHT, width=1)
 
-    # Fonts (tuned for Linux DejaVu metrics to guarantee generous whitespace and zero overlap)
-    f_mast = load_font(SERIF_BOLD_PATHS, 42)
-    f_meta = load_font(SANS_BOLD_PATHS, 13)
-    f_badge = load_font(SANS_BOLD_PATHS, 11)
-    f_h1 = load_font(SERIF_BOLD_PATHS, 22)
-    f_h2 = load_font(SERIF_BOLD_PATHS, 18)
-    f_body = load_font(SANS_REG_PATHS, 14)
-    f_body_lead = load_font(SANS_REG_PATHS, 14)
-    f_src = load_font(SANS_BOLD_PATHS, 11)
-    f_foot = load_font(SANS_REG_PATHS, 12)
+    f_mast = pick_font(SERIF_BOLD_CANDIDATES, 40)
+    f_sub = pick_font(SANS_BOLD_CANDIDATES, 12)
+    f_badge = pick_font(SANS_BOLD_CANDIDATES, 10)
+    f_h1 = pick_font(SERIF_BOLD_CANDIDATES, 22)
+    f_h2 = pick_font(SERIF_BOLD_CANDIDATES, 18)
+    f_body = pick_font(SANS_REGULAR_CANDIDATES, 14)
+    f_src = pick_font(SANS_BOLD_CANDIDATES, 11)
+    f_foot = pick_font(SANS_REGULAR_CANDIDATES, 12)
 
-    # ---- 1. MASTHEAD (y: 26..134) ----
-    # Top date strip
-    draw.rectangle([34, 32, WIDTH - 34, 56], fill=INK_DARK)
-    draw.text((46, 37), "THURSDAY · 3 DECEMBER 2026", font=f_meta, fill=(245, 240, 230))
-    right_meta = "SIX VERIFIED GLOBAL DISPATCHES"
-    rm_w = draw.textlength(right_meta, font=f_meta)
-    draw.text((WIDTH - 46 - rm_w, 37), right_meta, font=f_meta, fill=(253, 224, 71))
+    # 1. Masthead banner
+    draw.rounded_rectangle([32, 30, CANVAS_WIDTH - 32, 122], radius=8, fill=HEADER_NAVY)
+    draw.text((48, 40), "THURSDAY · 3 DECEMBER 2026", font=f_sub, fill=GOLD_ACCENT)
+    edition_label = "WORLD BRIEFING · 6 VERIFIED DISPATCHES"
+    el_w = draw.textlength(edition_label, font=f_sub)
+    draw.text((CANVAS_WIDTH - 48 - el_w, 40), edition_label, font=f_sub, fill=(203, 213, 225))
+    draw.line([48, 60, CANVAS_WIDTH - 48, 60], fill=(51, 65, 85), width=1)
 
     title = "THE WORLD IN ONE FRAME"
-    tw = draw.textlength(title, font=f_mast)
-    draw.text(((WIDTH - tw) / 2, 64), title, font=f_mast, fill=INK_DARK)
+    title_w = draw.textlength(title, font=f_mast)
+    draw.text(((CANVAS_WIDTH - title_w) / 2, 67), title, font=f_mast, fill=(255, 255, 255))
+    draw.line([32, 128, CANVAS_WIDTH - 32, 128], fill=COLOR_CRIMSON, width=2)
 
-    # Red edition rule under masthead
-    draw.line([34, 120, WIDTH - 34, 120], fill=ACCENT_RED, width=3)
-    draw.line([34, 126, WIDTH - 34, 126], fill=BORDER_STRONG, width=1)
+    # 2. Lead story card
+    lead_box = (32, 138, CANVAS_WIDTH - 32, 326)
+    draw_panel(draw, lead_box, LEAD_DISPATCH.accent)
+    draw_pill_tag(draw, 54, 154, LEAD_DISPATCH.category, LEAD_DISPATCH.accent, f_badge)
+    draw.text((54, 184), LEAD_DISPATCH.headline, font=f_h1, fill=TEXT_PRIMARY)
 
-    # ---- 2. LEAD STORY CARD (y: 138..324) ----
-    lead_box = (34, 138, WIDTH - 34, 324)
-    draw_card_frame(draw, lead_box, ACCENT_RED)
-    draw_badge(draw, 52, 154, "LEAD · MIDDLE EAST & DEFENSE", ACCENT_RED, f_badge)
-    draw.text((52, 184), "US–Iran Energy Warning & $1.5T Defense Push", font=f_h1, fill=INK_DARK)
-    lead_body = (
-        "A senior Iranian military official warned regional energy hubs face strikes amid "
-        "US–Iran tensions and Gulf tanker incidents, while President Trump urged Congress "
-        "to pass a $1.5T defense budget as a government shutdown looms."
-    )
     ly = 218
-    for ln in wrap_text(draw, lead_body, f_body_lead, max_width=640, max_lines=3):
-        draw.text((52, ly), ln, font=f_body_lead, fill=INK_BODY)
+    for line in wrap_lines(draw, LEAD_DISPATCH.summary, f_body, max_width=626, max_lines=3):
+        draw.text((54, ly), line, font=f_body, fill=TEXT_SECONDARY)
         ly += 20
-    draw.text((52, 300), "Sources: Al Jazeera · Just Security", font=f_src, fill=INK_MUTED)
-    draw_radar_art(draw, 714, 162, 258, 144)
+    draw.text((54, 300), f"Sources: {LEAD_DISPATCH.sources}", font=f_src, fill=TEXT_MUTED)
+    draw_lead_graphic(draw, 706, 160, 266, 144)
 
-    # ---- 3. FOUR-CARD GRID (2x2, y: 338..786) ----
-    grid_cards = [
-        {
-            "box": (34, 338, 504, 554),
-            "accent": ACCENT_BLUE,
-            "tag": "TECH & CYBERSECURITY",
-            "title": "Canada Hit by Suspected AI Cyberattack",
-            "body": (
-                "The Canadian government confirmed public data was compromised in a suspected "
-                "AI-assisted cyberattack, forcing multiple public portals offline during containment."
-            ),
-            "source": "Source: AP News",
-            "icon": draw_cyber_icon,
-        },
-        {
-            "box": (520, 338, WIDTH - 34, 554),
-            "accent": ACCENT_AMBER,
-            "tag": "US POLICY & TRADE",
-            "title": "Lutnick to Testify on China Chip Exports",
-            "body": (
-                "Commerce Sec. Howard Lutnick agreed to testify under oath before the Senate Banking "
-                "Committee on Dec 17; the Senate also passed the Epstein files lawsuit bill."
-            ),
-            "source": "Sources: Al Jazeera · AP News",
-            "icon": draw_chip_icon,
-        },
-        {
-            "box": (34, 570, 504, 786),
-            "accent": ACCENT_PURPLE,
-            "tag": "SCIENCE & AI",
-            "title": "$1M Riemann Prize Debate Over Claude AI",
-            "body": (
-                "Mathematicians and tech circles are debating whether a claimed proof of the "
-                "Riemann hypothesis built with Anthropic’s Claude AI qualifies for the Clay $1M prize."
-            ),
-            "source": "Source: Global Math & Tech Press",
-            "icon": draw_riemann_icon,
-        },
-        {
-            "box": (520, 570, WIDTH - 34, 786),
-            "accent": ACCENT_GREEN,
-            "tag": "EUROPE & DIPLOMACY",
-            "title": "EU Omnibus V Defense & Vatican Warning",
-            "body": (
-                "The EU’s Omnibus V defense-industry package enters force; Pope Leo XIV condemned "
-                "West Bank church attacks while UN monitors flagged potential crimes in Lebanon."
-            ),
-            "source": "Sources: AP News · IMF",
-            "icon": draw_eu_icon,
-        },
-    ]
+    # 3. 2x2 grid of global dispatches
+    grid_boxes = (
+        (32, 340, 504, 556),
+        (520, 340, CANVAS_WIDTH - 32, 556),
+        (32, 570, 504, 786),
+        (520, 570, CANVAS_WIDTH - 32, 786),
+    )
+    icon_painters: tuple[Callable[[ImageDraw.ImageDraw, int, int], None], ...] = (
+        draw_cyber_badge,
+        draw_chip_badge,
+        draw_zeta_badge,
+        draw_diplomacy_badge,
+    )
 
-    for c in grid_cards:
-        x0, y0, x1, y1 = c["box"]
-        draw_card_frame(draw, c["box"], c["accent"])
-        draw_badge(draw, x0 + 18, y0 + 18, c["tag"], c["accent"], f_badge)
-        c["icon"](draw, x1 - 74, y0 + 18)
+    for item, box, painter in zip(GRID_DISPATCHES, grid_boxes, icon_painters):
+        x0, y0, x1, y1 = box
+        draw_panel(draw, box, item.accent)
+        draw_pill_tag(draw, x0 + 20, y0 + 18, item.category, item.accent, f_badge)
+        painter(draw, x1 - 72, y0 + 18)
 
         ty = y0 + 50
-        for ln in wrap_text(draw, c["title"], f_h2, max_width=(x1 - x0) - 104, max_lines=2):
-            draw.text((x0 + 18, ty), ln, font=f_h2, fill=INK_DARK)
+        for line in wrap_lines(draw, item.headline, f_h2, max_width=(x1 - x0) - 108, max_lines=2):
+            draw.text((x0 + 20, ty), line, font=f_h2, fill=TEXT_PRIMARY)
             ty += 23
 
         by = max(ty + 6, y0 + 104)
-        for ln in wrap_text(draw, c["body"], f_body, max_width=(x1 - x0) - 36, max_lines=3):
-            draw.text((x0 + 18, by), ln, font=f_body, fill=INK_BODY)
+        for line in wrap_lines(draw, item.summary, f_body, max_width=(x1 - x0) - 40, max_lines=3):
+            draw.text((x0 + 20, by), line, font=f_body, fill=TEXT_SECONDARY)
             by += 19
 
-        draw.text((x0 + 18, y1 - 24), c["source"], font=f_src, fill=INK_MUTED)
+        source_prefix = "Sources" if "·" in item.sources else "Source"
+        draw.line([x0 + 20, y1 - 32, x1 - 18, y1 - 32], fill=(235, 230, 220), width=1)
+        draw.text((x0 + 20, y1 - 24), f"{source_prefix}: {item.sources}", font=f_src, fill=TEXT_MUTED)
+        draw_metric_chip(draw, x1 - 18, y1 - 25, item.key_metric, item.accent, f_badge)
 
-    # ---- 4. BOTTOM FEATURE CARD (y: 802..960) ----
-    bot_box = (34, 802, WIDTH - 34, 960)
-    draw_card_frame(draw, bot_box, ACCENT_TEAL)
-    draw_badge(draw, 52, 816, "AVIATION & INFRASTRUCTURE · NEW YORK", ACCENT_TEAL, f_badge)
-    draw.text((52, 844), "JFK Opens $4.2B Terminal 6 (Phase 1)", font=f_h1, fill=INK_DARK)
-    bot_body = (
-        "Phase 1 of JFK’s privately financed Terminal 6 launched flight operations—the "
-        "airport’s first new terminal since 2008 and a centerpiece of its $19B overhaul."
-    )
-    by = 876
-    for ln in wrap_text(draw, bot_body, f_body_lead, max_width=640, max_lines=2):
-        draw.text((52, by), ln, font=f_body_lead, fill=INK_BODY)
+    # 4. Bottom feature card
+    bot_box = (32, 800, CANVAS_WIDTH - 32, 958)
+    draw_panel(draw, bot_box, BOTTOM_DISPATCH.accent)
+    draw_pill_tag(draw, 54, 814, BOTTOM_DISPATCH.category, BOTTOM_DISPATCH.accent, f_badge)
+    draw.text((54, 842), BOTTOM_DISPATCH.headline, font=f_h1, fill=TEXT_PRIMARY)
+    by = 874
+    for line in wrap_lines(draw, BOTTOM_DISPATCH.summary, f_body, max_width=626, max_lines=2):
+        draw.text((54, by), line, font=f_body, fill=TEXT_SECONDARY)
         by += 20
-    draw.text((52, 936), "Source: Metro Airport News", font=f_src, fill=INK_MUTED)
-    draw_jfk_art(draw, 714, 822, 258, 122)
+    draw.text((54, 932), f"Source: {BOTTOM_DISPATCH.sources}", font=f_src, fill=TEXT_MUTED)
+    draw_airport_graphic(draw, 706, 818, 266, 122)
 
-    # ---- 5. FOOTER (y: 970..998) ----
-    footer_left = "3 December 2026 · Offline deterministic render via main.py · MIT License"
-    footer_right = "1024×1024 PNG"
-    draw.text((34, 974), footer_left, font=f_foot, fill=INK_MUTED)
+    # 5. Footer
+    footer_left = "3 December 2026 · Offline deterministic Python/Pillow infographic · MIT License"
+    footer_right = "1024 × 1024 PNG"
+    draw.text((32, 974), footer_left, font=f_foot, fill=TEXT_MUTED)
     fr_w = draw.textlength(footer_right, font=f_foot)
-    draw.text((WIDTH - 34 - fr_w, 974), footer_right, font=f_foot, fill=INK_MUTED)
+    draw.text((CANVAS_WIDTH - 32 - fr_w, 974), footer_right, font=f_foot, fill=TEXT_MUTED)
 
     return img
 
 
-def resolve_output_path(argv: Sequence[str]) -> Path:
-    if len(argv) >= 2 and argv[0] in ("--output", "-o"):
-        return Path(argv[1])
-    if len(argv) >= 1 and not argv[0].startswith("-"):
-        return Path(argv[0])
-    return Path("/output/entry.png")
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Generate deterministic 3 Dec 2026 news infographic.")
+    parser.add_argument(
+        "positional_output",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Optional positional destination PNG path.",
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=None,
+        help="Destination PNG file path (default: /output/entry.png).",
+    )
+    return parser.parse_args(argv)
+
+
+def write_deterministic_png(image: Image.Image, out_path: Path) -> int:
+    """
+    Write ``image`` as a deterministic PNG with empty metadata chunks and verify
+    the 1024x1024 resolution and < 1 MiB file size constraints.
+    """
+    if image.size != (CANVAS_WIDTH, CANVAS_HEIGHT):
+        raise RuntimeError(f"Unexpected dimensions: {image.size}")
+    if image.mode != "RGB":
+        raise RuntimeError(f"Unexpected image mode: {image.mode}")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    clean_info = PngImagePlugin.PngInfo()
+    image.save(
+        out_path,
+        format="PNG",
+        pnginfo=clean_info,
+        optimize=True,
+        compress_level=9,
+    )
+    byte_size = out_path.stat().st_size
+    if byte_size >= MAX_PNG_BYTES:
+        raise RuntimeError(f"PNG exceeds 1 MiB limit: {byte_size} bytes")
+    return byte_size
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    out_path = resolve_output_path(sys.argv[1:] if argv is None else argv)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    img = render_image()
-    img.save(out_path, format="PNG", optimize=True, compress_level=9)
+    """CLI entrypoint supporting --output / -o or positional path (default /output/entry.png)."""
+    args = parse_args(argv)
+    out_path: Path = args.output or args.positional_output or DEFAULT_OUTPUT_PATH
+    image = render_infographic()
+    write_deterministic_png(image, out_path)
     return 0
 
 

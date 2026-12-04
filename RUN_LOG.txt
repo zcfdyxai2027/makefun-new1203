@@ -1,21 +1,18 @@
-make.fun Bounty Verification Log (v3 — Linux/DejaVu Layout Fix)
-Date: 2026-12-03
-Bounty: https://make.fun/bounty/news-image-20261203
+=== make.fun Bounty: news-image-20261203 (3 December 2026 World News) ===
+Directory: /tmp/makefun-news-20261203-v3
+Command 1: python3 main.py --output out1.png
+Command 2: python3 main.py --output out2.png
 
-1. Linux DejaVu Font Deterministic Render (Delivered entry.png):
-   Fonts: DejaVuSerif-Bold.ttf, DejaVuSans-Bold.ttf, DejaVuSans.ttf (Ubuntu)
-   Run 1 SHA-256: aaf5d4ab66e1b91e7774a7b5e2dd8096ea456c6e8373374c1820caaffff7540e
-   Run 2 SHA-256: aaf5d4ab66e1b91e7774a7b5e2dd8096ea456c6e8373374c1820caaffff7540e
-   Byte-identical: YES
-   Resolution: 1024x1024 PNG
-   File size: 125121 bytes (~122.2 KiB, <= 1 MiB)
-   Visual check: All 6 cards verified with generous spacing; ZERO overlap between body text and Source/Sources lines.
+--- Determinism & Integrity Verification ---
+shasum -a 256 out1.png out2.png:
+e0480e4dc8117e8ddcd357ac501af52009d86a24978da6c27d2bc162959fd503  out1.png
+e0480e4dc8117e8ddcd357ac501af52009d86a24978da6c27d2bc162959fd503  out2.png
 
-2. macOS Local Deterministic Render (Cross-platform check):
-   Run 1 SHA-256: 97c556b6b1df36c668604aa2b42b5c2ac49cf378c3b5c2820190202b9896250b
-   Run 2 SHA-256: 97c556b6b1df36c668604aa2b42b5c2ac49cf378c3b5c2820190202b9896250b
-   Byte-identical: YES
+cmp -s out1.png out2.png && echo "IDENTICAL=true":
+IDENTICAL=true
 
-3. Security & Policy Check:
-   - main.py permissions: 644 (non-executable)
-   - Imports: math, sys, pathlib, typing, PIL only (zero network, zero os/subprocess/env)
+Image Inspection (Pillow):
+Dimensions : 1024 x 1024
+Color Mode : RGB
+File Size  : 135769 bytes (132.59 KiB, strictly < 1048576 bytes / 1 MiB)
+Saved As   : entry.png (out2.png removed after verification)

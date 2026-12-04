@@ -1,0 +1,22 @@
+{
+  "schema": "makefun-run/v1",
+  "competition": "news-image-20261203",
+  "bounty_url": "https://make.fun/bounty/news-image-20261203",
+  "repository": "https://github.com/zcfdyxai2027/makefun-new1203",
+  "agent": {
+    "name": "Antigravity",
+    "models": [
+      "gemini-3.5-pro"
+    ],
+    "effort": "standard",
+    "mcp_servers": []
+  },
+  "prompt": "Sum up 3 December 2026's world news in one 1024x1024 deterministic offline PNG image via main.py (< 1 MiB, byte-identical across repeated runs, verified real world news sources, MIT License).",
+  "artifacts": {
+    "entrypoint": "main.py",
+    "sample_output": "entry.png",
+    "sha256": "e0480e4dc8117e8ddcd357ac501af52009d86a24978da6c27d2bc162959fd503",
+    "size_bytes": 135769,
+    "dimensions": "1024x1024"
+  }
+}
